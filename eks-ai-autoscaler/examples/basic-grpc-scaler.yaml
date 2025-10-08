@@ -1,0 +1,142 @@
+# Basic gRPC Autoscaler Configuration
+# This example shows how to configure autoscaling for a simple gRPC service
+apiVersion: grpc.autoscaler.io/v1
+kind: GRPCScaler
+metadata:
+  name: user-service-scaler
+  namespace: default
+  labels:
+    app: user-service
+    component: autoscaler
+spec:
+  # Target service to scale
+  service: user-service
+  
+  # gRPC routes to monitor
+  routes:
+    - path: "/user.v1.UserService"
+      methods: 
+        - "GetUser"
+        - "CreateUser" 
+        - "UpdateUser"
+        - "DeleteUser"
+      weight: 100
+    
+    - path: "/user.v1.ProfileService"  
+      methods:
+        - "GetProfile"
+        - "UpdateProfile"
+      weight: 50  # Lower weight for profile operations
+  
+  # Scaling configuration
+  scaling:
+    minReplicas: 2
+    maxReplicas: 20
+    targetDeployment: user-service  # Optional: specify target deployment
+    scaleDownDelay: "5m"           # Wait 5 minutes before scaling down
+    scaleUpDelay: "30s"            # Wait 30 seconds between scale-up events
+    
+    # Scaling triggers
+    triggers:
+      - type: grpc-requests
+        threshold: 100             # Scale up when > 100 requests/sec
+        window: "30s"             # Evaluate over 30-second window
+        
+      - type: grpc-connections
+        threshold: 500            # Scale up when > 500 active connections
+        window: "1m"
+        
+      - type: grpc-latency
+        threshold: 0.5           # Scale up when avg latency > 500ms
+        window: "30s"
+  
+  # Traffic routing during scaling
+  routing:
+    strategy: connection-draining  # Gracefully drain connections
+    drainTimeout: "30s"           # Wait 30s for connections to drain
+    healthCheckPath: "/grpc.health.v1.Health"
+    loadBalancing: round-robin
+    
+---
+# Service definition (for reference)
+apiVersion: v1
+kind: Service
+metadata:
+  name: user-service
+  namespace: default
+  labels:
+    app: user-service
+spec:
+  selector:
+    app: user-service
+  ports:
+    - name: grpc
+      port: 9090
+      targetPort: 9090
+      protocol: TCP
+  type: ClusterIP
+  
+---
+# Deployment definition (for reference)
+apiVersion: apps/v1
+kind: Deployment  
+metadata:
+  name: user-service
+  namespace: default
+  labels:
+    app: user-service
+spec:
+  replicas: 2  # Initial replicas (will be managed by autoscaler)
+  selector:
+    matchLabels:
+      app: user-service
+  template:
+    metadata:
+      labels:
+        app: user-service
+      annotations:
+        # Enable gRPC metrics collection
+        grpc.autoscaler.io/metrics: "true"
+        grpc.autoscaler.io/port: "9090"
+    spec:
+      containers:
+        - name: user-service
+          image: myregistry/user-service:v1.2.3
+          ports:
+            - containerPort: 9090
+              name: grpc
+              protocol: TCP
+            - containerPort: 8080  # Metrics port
+              name: metrics
+              protocol: TCP
+          env:
+            - name: GRPC_PORT
+              value: "9090"
+            - name: METRICS_PORT
+              value: "8080"
+            - name: DATABASE_URL
+              valueFrom:
+                secretKeyRef:
+                  name: user-service-secrets
+                  key: database-url
+          # Resource limits for proper scaling
+          resources:
+            requests:
+              cpu: 100m
+              memory: 128Mi
+            limits:
+              cpu: 500m
+              memory: 512Mi
+          # Health checks
+          livenessProbe:
+            grpc:
+              port: 9090
+              service: grpc.health.v1.Health
+            initialDelaySeconds: 10
+            periodSeconds: 10
+          readinessProbe:
+            grpc:
+              port: 9090
+              service: grpc.health.v1.Health
+            initialDelaySeconds: 5
+            periodSeconds: 5

@@ -1,0 +1,293 @@
+apiVersion: apiextensions.k8s.io/v1
+kind: CustomResourceDefinition
+metadata:
+  name: grpcscalers.grpc.autoscaler.io
+  labels:
+    app.kubernetes.io/name: grpc-autoscaler
+    app.kubernetes.io/component: crd
+spec:
+  group: grpc.autoscaler.io
+  versions:
+  - name: v1
+    served: true
+    storage: true
+    schema:
+      openAPIV3Schema:
+        type: object
+        properties:
+          spec:
+            type: object
+            properties:
+              # Service Configuration
+              service:
+                type: string
+                description: "Target Kubernetes service name"
+              namespace:
+                type: string  
+                description: "Target namespace (defaults to current namespace)"
+                default: ""
+              
+              # gRPC Routes and Methods
+              routes:
+                type: array
+                items:
+                  type: object
+                  properties:
+                    path:
+                      type: string
+                      description: "gRPC service path (e.g., /user.v1.UserService)"
+                    methods:
+                      type: array
+                      items:
+                        type: string
+                      description: "List of gRPC methods to monitor"
+                    weight:
+                      type: integer
+                      description: "Traffic weight for this route (default: 100)"
+                      default: 100
+                  required: ["path"]
+                description: "List of gRPC routes to monitor for scaling decisions"
+              
+              # Scaling Configuration  
+              scaling:
+                type: object
+                properties:
+                  minReplicas:
+                    type: integer
+                    minimum: 0
+                    description: "Minimum number of replicas"
+                    default: 1
+                  maxReplicas:
+                    type: integer  
+                    minimum: 1
+                    description: "Maximum number of replicas"
+                  targetDeployment:
+                    type: string
+                    description: "Target deployment name (defaults to service name)"
+                  scaleDownDelay:
+                    type: string
+                    description: "Delay before scaling down (e.g., '5m')"
+                    default: "5m"
+                  scaleUpDelay:
+                    type: string
+                    description: "Delay between scale-up events (e.g., '30s')"  
+                    default: "30s"
+                  
+                  # Scaling Triggers
+                  triggers:
+                    type: array
+                    items:
+                      type: object
+                      properties:
+                        type:
+                          type: string
+                          enum: ["grpc-requests", "grpc-connections", "grpc-latency", "grpc-errors", "custom"]
+                          description: "Type of scaling trigger"
+                        threshold:
+                          type: number
+                          description: "Threshold value for scaling trigger"
+                        window:
+                          type: string  
+                          description: "Time window for metric evaluation (e.g., '30s')"
+                          default: "30s"
+                        metricName:
+                          type: string
+                          description: "Custom metric name (for custom trigger type)"
+                        query:
+                          type: string
+                          description: "PromQL query for custom metrics"
+                      required: ["type", "threshold"]
+                    description: "List of scaling triggers"
+                    minItems: 1
+                required: ["maxReplicas", "triggers"]
+              
+              # Traffic Routing Configuration
+              routing:
+                type: object
+                properties:
+                  strategy:
+                    type: string
+                    enum: ["connection-draining", "immediate", "gradual"]
+                    description: "Traffic routing strategy during scaling"
+                    default: "connection-draining"
+                  drainTimeout:
+                    type: string
+                    description: "Connection draining timeout (e.g., '30s')"
+                    default: "30s"
+                  healthCheckPath:
+                    type: string
+                    description: "gRPC health check service path"
+                    default: "/grpc.health.v1.Health"
+                  loadBalancing:
+                    type: string
+                    enum: ["round-robin", "least-connections", "consistent-hash"]  
+                    description: "Load balancing algorithm"
+                    default: "round-robin"
+                
+              # Advanced Configuration
+              advanced:
+                type: object
+                properties:
+                  # Service Mesh Integration
+                  serviceMesh:
+                    type: object
+                    properties:
+                      enabled:
+                        type: boolean
+                        description: "Enable service mesh integration (Istio/Linkerd)"
+                        default: false
+                      type:
+                        type: string
+                        enum: ["istio", "linkerd", "consul"]
+                        description: "Service mesh type"
+                      injectSidecar:
+                        type: boolean  
+                        description: "Auto-inject metrics sidecar"
+                        default: true
+                        
+                  # Predictive Scaling
+                  predictive:
+                    type: object
+                    properties:
+                      enabled:
+                        type: boolean
+                        description: "Enable predictive scaling based on historical patterns"
+                        default: false
+                      lookbackPeriod:
+                        type: string
+                        description: "Historical data period for predictions (e.g., '7d')"
+                        default: "24h"
+                      predictionWindow:
+                        type: string
+                        description: "Future prediction window (e.g., '30m')"
+                        default: "15m"
+                        
+                  # Circuit Breaker
+                  circuitBreaker:
+                    type: object  
+                    properties:
+                      enabled:
+                        type: boolean
+                        description: "Enable circuit breaker during scaling events"
+                        default: true
+                      failureThreshold:
+                        type: integer
+                        description: "Failure count threshold"
+                        default: 5
+                      recoveryTimeout:
+                        type: string
+                        description: "Recovery timeout (e.g., '30s')"  
+                        default: "30s"
+                        
+            required: ["service", "scaling"]
+            
+          status:
+            type: object
+            properties:
+              # Current State
+              currentReplicas:
+                type: integer
+                description: "Current number of replicas"
+              desiredReplicas:
+                type: integer
+                description: "Desired number of replicas based on metrics"
+              lastScaleTime:
+                type: string
+                format: date-time
+                description: "Timestamp of last scaling event"
+              
+              # Metrics
+              metrics:
+                type: object
+                properties:
+                  requestsPerSecond:
+                    type: number
+                    description: "Current gRPC requests per second"
+                  activeConnections:
+                    type: integer
+                    description: "Current active gRPC connections"
+                  averageLatency:
+                    type: string
+                    description: "Average response latency"
+                  errorRate:
+                    type: number
+                    description: "Current error rate percentage"
+                    
+              # Scaling Events  
+              events:
+                type: array
+                items:
+                  type: object
+                  properties:
+                    timestamp:
+                      type: string
+                      format: date-time
+                    action:
+                      type: string
+                      enum: ["scale-up", "scale-down", "no-action"]
+                    reason:
+                      type: string
+                    replicas:
+                      type: object
+                      properties:
+                        from:
+                          type: integer
+                        to: 
+                          type: integer
+                description: "Recent scaling events"
+                
+              # Health Status
+              conditions:
+                type: array
+                items:
+                  type: object
+                  properties:
+                    type:
+                      type: string
+                    status:
+                      type: string
+                      enum: ["True", "False", "Unknown"]
+                    lastTransitionTime:
+                      type: string
+                      format: date-time
+                    reason:
+                      type: string
+                    message:
+                      type: string
+                  required: ["type", "status"]
+                description: "Current health conditions"
+                
+    additionalPrinterColumns:
+    - name: Service
+      type: string
+      description: Target service
+      jsonPath: .spec.service
+    - name: Min Replicas  
+      type: integer
+      description: Minimum replicas
+      jsonPath: .spec.scaling.minReplicas
+    - name: Max Replicas
+      type: integer  
+      description: Maximum replicas
+      jsonPath: .spec.scaling.maxReplicas
+    - name: Current Replicas
+      type: integer
+      description: Current replica count
+      jsonPath: .status.currentReplicas
+    - name: Desired Replicas
+      type: integer
+      description: Desired replica count  
+      jsonPath: .status.desiredReplicas
+    - name: Age
+      type: date
+      jsonPath: .metadata.creationTimestamp
+      
+  scope: Namespaced
+  names:
+    plural: grpcscalers
+    singular: grpcscaler
+    kind: GRPCScaler
+    shortNames:
+    - grpcs
+    categories:
+    - autoscaling

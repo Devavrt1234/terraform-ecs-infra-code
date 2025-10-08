@@ -1,0 +1,277 @@
+# Advanced Multi-Service gRPC Autoscaler Configuration
+# This example demonstrates coordinated scaling of multiple microservices
+# that communicate via gRPC with service dependencies
+
+apiVersion: grpc.autoscaler.io/v1
+kind: GRPCScaler
+metadata:
+  name: ecommerce-api-gateway-scaler
+  namespace: ecommerce
+  labels:
+    app: api-gateway
+    tier: frontend
+spec:
+  service: api-gateway
+  
+  routes:
+    - path: "/api.v1.Gateway"
+      methods: ["*"]  # Monitor all methods
+      weight: 100
+  
+  scaling:
+    minReplicas: 5
+    maxReplicas: 50
+    triggers:
+      - type: grpc-requests
+        threshold: 200
+        window: "15s"
+      - type: grpc-latency  
+        threshold: 0.2  # 200ms
+        window: "30s"
+  
+  routing:
+    strategy: gradual
+    loadBalancing: least-connections
+    
+  # Advanced features
+  advanced:
+    serviceMesh:
+      enabled: true
+      type: istio
+    predictive:
+      enabled: true
+      lookbackPeriod: "24h"
+    circuitBreaker:
+      enabled: true
+      failureThreshold: 10
+      
+---
+apiVersion: grpc.autoscaler.io/v1  
+kind: GRPCScaler
+metadata:
+  name: ecommerce-user-service-scaler
+  namespace: ecommerce
+  labels:
+    app: user-service
+    tier: backend
+spec:
+  service: user-service
+  
+  routes:
+    - path: "/user.v1.UserService"
+      methods: 
+        - "GetUser"
+        - "AuthenticateUser"
+        - "GetUserPreferences"
+      weight: 80  # High priority operations
+      
+    - path: "/user.v1.ProfileService"
+      methods:
+        - "GetProfile"
+        - "UpdateProfile"
+      weight: 30  # Lower priority operations
+      
+    - path: "/user.v1.AdminService"
+      methods: ["*"]
+      weight: 10  # Admin operations have lowest priority
+  
+  scaling:
+    minReplicas: 3
+    maxReplicas: 30
+    scaleDownDelay: "10m"  # Longer delay for backend service
+    
+    triggers:
+      # Multi-metric scaling for backend service
+      - type: grpc-requests
+        threshold: 150
+        window: "45s"
+        
+      - type: grpc-connections
+        threshold: 800  
+        window: "1m"
+        
+      - type: grpc-errors
+        threshold: 5  # Scale up when error rate > 5%
+        window: "30s"
+        
+      # Custom metric for database connection pool
+      - type: custom
+        threshold: 80
+        metricName: "db_connection_pool_usage_percent"
+        query: 'avg(db_connections_active{service="user-service"} / db_connections_max{service="user-service"}) * 100'
+        window: "1m"
+  
+  routing:
+    strategy: connection-draining
+    drainTimeout: "45s"  # Longer drain for backend
+    healthCheckPath: "/grpc.health.v1.Health"
+    loadBalancing: consistent-hash  # Better for caching
+    
+  advanced:
+    serviceMesh:
+      enabled: true
+      type: istio
+    predictive:
+      enabled: true
+      lookbackPeriod: "7d"  # Longer history for backend services
+      predictionWindow: "30m"
+    circuitBreaker:
+      enabled: true
+      failureThreshold: 5
+      recoveryTimeout: "1m"
+
+---
+apiVersion: grpc.autoscaler.io/v1
+kind: GRPCScaler  
+metadata:
+  name: ecommerce-notification-service-scaler
+  namespace: ecommerce
+  labels:
+    app: notification-service
+    tier: backend
+spec:
+  service: notification-service
+  
+  routes:
+    - path: "/notification.v1.NotificationService"
+      methods:
+        - "SendEmail" 
+        - "SendSMS"
+        - "SendPushNotification"
+      weight: 100
+      
+    - path: "/notification.v1.TemplateService"
+      methods: 
+        - "GetTemplate"
+        - "RenderTemplate"
+      weight: 50
+
+  scaling:
+    minReplicas: 2
+    maxReplicas: 15
+    
+    triggers:
+      # Event-driven scaling based on message queue depth
+      - type: custom
+        threshold: 1000  
+        metricName: "notification_queue_depth"
+        query: 'sum(rabbitmq_queue_messages{queue=~"notification.*"})'
+        window: "30s"
+        
+      - type: grpc-requests
+        threshold: 50
+        window: "1m"
+        
+  routing:
+    strategy: immediate  # Fast scaling for notification bursts
+    loadBalancing: round-robin
+    
+  advanced:
+    # No predictive scaling - notifications are often bursty
+    predictive:
+      enabled: false
+    circuitBreaker:
+      enabled: true
+      failureThreshold: 3  # Lower threshold for notification service
+
+---
+# Service Dependencies Configuration
+# This custom resource defines how services depend on each other
+apiVersion: grpc.autoscaler.io/v1
+kind: GRPCServiceDependency
+metadata:
+  name: ecommerce-dependencies
+  namespace: ecommerce
+spec:
+  dependencies:
+    # API Gateway depends on User Service 
+    - upstream: api-gateway
+      downstream: user-service
+      ratio: 0.4  # 40% of API gateway requests go to user service
+      
+    # API Gateway depends on Notification Service  
+    - upstream: api-gateway
+      downstream: notification-service
+      ratio: 0.1  # 10% of API requests trigger notifications
+      
+    # User Service can trigger notifications
+    - upstream: user-service
+      downstream: notification-service  
+      ratio: 0.2  # 20% of user operations trigger notifications
+      
+  # Coordinated scaling rules
+  scaling:
+    # When API Gateway scales up rapidly, pre-emptively scale user service
+    coordination:
+      - trigger:
+          service: api-gateway
+          event: scale-up
+          threshold: 5  # When API gateway scales by 5+ replicas
+        action:
+          service: user-service
+          scale: 2  # Pre-emptively add 2 replicas to user service
+          delay: "10s"
+          
+    # Cascade scaling limits
+    limits:
+      - service: user-service
+        maxScaleUpRatio: 0.5  # Don't scale user service by more than 50% at once
+      - service: notification-service  
+        maxScaleUpRatio: 1.0  # Allow aggressive scaling for notifications
+
+---
+# Monitoring Configuration  
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: grpc-autoscaler-monitoring
+  namespace: ecommerce
+data:
+  prometheus.yml: |
+    # Custom Prometheus rules for gRPC autoscaling
+    groups:
+      - name: grpc.autoscaling
+        rules:
+          # Service-level SLIs
+          - record: grpc:request_rate_5m
+            expr: rate(grpc_server_handled_total[5m])
+            
+          - record: grpc:error_rate_5m  
+            expr: rate(grpc_server_handled_total{grpc_code!="OK"}[5m]) / rate(grpc_server_handled_total[5m])
+            
+          - record: grpc:latency_p99_5m
+            expr: histogram_quantile(0.99, rate(grpc_server_handling_seconds_bucket[5m]))
+            
+          # Scaling efficiency metrics
+          - record: grpc_autoscaler:scaling_events_rate
+            expr: rate(grpc_autoscaler_scaling_events_total[10m])
+            
+          - record: grpc_autoscaler:resource_utilization
+            expr: |
+              (
+                grpc_autoscaler_current_replicas / grpc_autoscaler_max_replicas
+              ) * 100
+  
+  grafana-dashboard.json: |
+    {
+      "dashboard": {
+        "title": "gRPC Autoscaler Dashboard",
+        "panels": [
+          {
+            "title": "gRPC Request Rate",
+            "type": "graph",
+            "targets": [{"expr": "grpc:request_rate_5m"}]
+          },
+          {
+            "title": "Scaling Events",
+            "type": "graph", 
+            "targets": [{"expr": "grpc_autoscaler:scaling_events_rate"}]
+          },
+          {
+            "title": "Service Dependencies",
+            "type": "node-graph",
+            "targets": [{"expr": "grpc_dependency_traffic_ratio"}]
+          }
+        ]
+      }
+    }

@@ -91,11 +91,17 @@ module "ecs" {
   frontend_security_group_id = module.security.frontend_security_group_id
   backend_security_group_id  = module.security.backend_security_group_id
   
+  # IAM Roles
+  execution_role_arn = module.security.ecs_task_execution_role_arn
+  task_role_arn     = module.security.ecs_task_role_arn
+  
   # Task configurations
-  frontend_cpu    = var.frontend_cpu
-  frontend_memory = var.frontend_memory
-  backend_cpu     = var.backend_cpu
-  backend_memory  = var.backend_memory
+  frontend_cpu       = var.frontend_cpu
+  frontend_memory    = var.frontend_memory
+  backend_cpu        = var.backend_cpu
+  backend_memory     = var.backend_memory
+  frontend_image_uri = var.frontend_image_uri
+  backend_image_uri  = var.backend_image_uri
   
   depends_on = [module.vpc, module.security, module.alb]
 }
@@ -129,12 +135,13 @@ module "codepipeline" {
   environment     = var.environment
   
   # Source configuration
-  github_repo_owner = var.github_repo_owner
-  github_repo_name  = var.github_repo_name
-  github_branch     = var.github_branch
+  github_repo_owner  = var.github_repo_owner
+  github_repo_name   = var.github_repo_name
+  github_branch      = var.github_branch
+  github_oauth_token = var.github_oauth_token
   
   # ECS deployment targets
-  ecs_cluster_name     = module.ecs.cluster_name
+  ecs_cluster_name      = module.ecs.cluster_name
   frontend_service_name = module.ecs.frontend_service_name
   backend_service_name  = module.ecs.backend_service_name
   
@@ -149,6 +156,7 @@ module "monitoring" {
   environment      = var.environment
   ecs_cluster_name = module.ecs.cluster_name
   alb_arn_suffix   = module.alb.alb_arn_suffix
+  alert_email      = var.alert_email
   
   depends_on = [module.ecs, module.alb]
 }

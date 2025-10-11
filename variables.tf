@@ -138,3 +138,16 @@ variable "domain_name" {
   type        = string
   default     = ""
 }
+
+variable "github_oauth_token" {
+  description = "GitHub OAuth token for CodePipeline"
+  type        = string
+  sensitive   = true
+  default     = ""
+}
+
+variable "alert_email" {
+  description = "Email address for CloudWatch alarms"
+  type        = string
+  default     = ""
+}
